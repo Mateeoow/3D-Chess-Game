@@ -114,13 +114,10 @@ export default function Home() {
   useEffect(() => {
     if (mode !== "ai" || state.turn !== "b" || state.status.gameOver || viewPly !== engine.current.ply || thinking) return;
     setThinking(true);
-    const timer = window.setTimeout(() => {
-      const move = findBestMove(engine.current.state, difficulty);
-      const record = move ? engine.current.move(move) : null;
-      if (record) syncFromEngine(record);
-      setThinking(false);
-    }, 240);
-    return () => window.clearTimeout(timer);
+    const move = findBestMove(engine.current.state, difficulty, 2750);
+    const record = move ? engine.current.move(move) : null;
+    if (record) syncFromEngine(record);
+    setThinking(false);
   }, [difficulty, mode, state, syncFromEngine, thinking, viewPly]);
 
   const restart = () => {

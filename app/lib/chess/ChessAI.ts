@@ -1,4 +1,4 @@
-import { applyMove, isInCheck, legalMoves, opposite } from "./ChessEngine";
+import { applyMove, isInCheck, legalMoves } from "./ChessEngine";
 import type { Color, EngineState, Move, PieceType } from "./types";
 
 export type Difficulty = "easy" | "medium" | "hard";
@@ -43,7 +43,17 @@ function moveOrder(state: EngineState, moves: Move[]) {
   });
 }
 
-function minimax(state: EngineState, depth: number, alpha: number, beta: number, perspective: Color, useTables: boolean): number {
+interface SearchContext {
+  deadline: number;
+  stopped: boolean;
+}
+
+function minimax(state: EngineState, depth: number, alpha: number, beta: number, perspective: Color, useTables: boolean, context: SearchContext): number {
+  // Check at every branch so even the deepest setting yields before the UI feels stuck.
+  if (Date.now() >= context.deadline) {
+    context.stopped = true;
+    return evaluate(state, perspective, useTables);
+  }
   if (state.halfmoveClock >= 100) return 0;
   const moves = legalMoves(state);
   if (moves.length === 0) return isInCheck(state, state.turn) ? (state.turn === perspective ? -100_000 - depth : 100_000 + depth) : 0;
@@ -53,7 +63,8 @@ function minimax(state: EngineState, depth: number, alpha: number, beta: number,
   if (maximizing) {
     let best = -Infinity;
     for (const move of moveOrder(state, moves)) {
-      best = Math.max(best, minimax(applyMove(state, move).state, depth - 1, alpha, beta, perspective, useTables));
+      best = Math.max(best, minimax(applyMove(state, move).state, depth - 1, alpha, beta, perspective, useTables, context));
+      if (context.stopped) break;
       alpha = Math.max(alpha, best);
       if (beta <= alpha) break;
     }
@@ -61,7 +72,8 @@ function minimax(state: EngineState, depth: number, alpha: number, beta: number,
   }
   let best = Infinity;
   for (const move of moveOrder(state, moves)) {
-    best = Math.min(best, minimax(applyMove(state, move).state, depth - 1, alpha, beta, perspective, useTables));
+    best = Math.min(best, minimax(applyMove(state, move).state, depth - 1, alpha, beta, perspective, useTables, context));
+    if (context.stopped) break;
     beta = Math.min(beta, best);
     if (beta <= alpha) break;
   }
@@ -69,15 +81,19 @@ function minimax(state: EngineState, depth: number, alpha: number, beta: number,
 }
 
 /** Deterministic minimax AI with alpha-beta pruning. It operates only on engine state, never the renderer. */
-export function findBestMove(state: EngineState, difficulty: Difficulty): Move | null {
+export function findBestMove(state: EngineState, difficulty: Difficulty, maxMilliseconds = 2750): Move | null {
   const depth = difficulty === "easy" ? 2 : difficulty === "medium" ? 3 : 4;
   const useTables = difficulty === "hard";
   const candidates = moveOrder(state, legalMoves(state));
-  let bestMove: Move | null = null;
+  const context: SearchContext = { deadline: Date.now() + maxMilliseconds, stopped: false };
+  // Always retain a legal fallback, even if the deadline is reached in the first search branch.
+  let bestMove: Move | null = candidates[0] ?? null;
   let bestScore = -Infinity;
   let alpha = -Infinity;
   for (const move of candidates) {
-    const score = minimax(applyMove(state, move).state, depth - 1, alpha, Infinity, state.turn, useTables);
+    if (Date.now() >= context.deadline) break;
+    const score = minimax(applyMove(state, move).state, depth - 1, alpha, Infinity, state.turn, useTables, context);
+    if (context.stopped) break;
     if (score > bestScore) {
       bestScore = score;
       bestMove = move;
