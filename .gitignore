@@ -22,6 +22,7 @@
 .DS_Store
 *.pem
 *.tar.gz
+*.tsbuildinfo
 
 # debug
 npm-debug.log*
