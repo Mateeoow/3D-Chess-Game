@@ -375,6 +375,19 @@ export class ChessEngine {
     return true;
   }
 
+  /** Ends the game when a player's configured clock reaches zero. */
+  loseOnTime(loser: Color): boolean {
+    const current = this.timeline[this.timeline.length - 1].state;
+    if (current.status.gameOver) return false;
+    current.status = {
+      check: isInCheck(current, current.turn),
+      gameOver: true,
+      winner: opposite(loser),
+      reason: "timeout",
+    };
+    return true;
+  }
+
   restart() {
     const fresh = createInitialState();
     fresh.repetitions[positionKey(fresh)] = 1;

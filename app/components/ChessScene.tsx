@@ -238,6 +238,7 @@ export function ChessScene({ state, selected, legalTargets, cameraPreset, animat
     };
     const down = (event: PointerEvent) => {
       if (event.button === 2 || event.altKey) {
+        if (world.current) world.current.cameraTween = null;
         callbacks.current.onCameraInteraction();
         return;
       }
@@ -259,7 +260,10 @@ export function ChessScene({ state, selected, legalTargets, cameraPreset, animat
     renderer.domElement.addEventListener("pointerdown", down);
     renderer.domElement.addEventListener("pointerup", up);
     renderer.domElement.addEventListener("pointercancel", () => { pressed = null; controls.enabled = true; });
-    const wheel = () => callbacks.current.onCameraInteraction();
+    const wheel = () => {
+      if (world.current) world.current.cameraTween = null;
+      callbacks.current.onCameraInteraction();
+    };
     renderer.domElement.addEventListener("wheel", wheel, { passive: true });
 
     const resize = () => {
@@ -277,8 +281,10 @@ export function ChessScene({ state, selected, legalTargets, cameraPreset, animat
       const current = world.current;
       if (!current) return;
       if (current.cameraTween) {
-        const elapsed = Math.min((now - current.cameraTween.started) / 650, 1);
-        const eased = 1 - Math.pow(1 - elapsed, 3);
+        const elapsed = Math.min((now - current.cameraTween.started) / 1150, 1);
+        // A quintic smoothstep eases both into and out of the turn handoff,
+        // avoiding the abrupt finish the former ease-out transition produced.
+        const eased = elapsed * elapsed * elapsed * (elapsed * (elapsed * 6 - 15) + 10);
         current.camera.position.lerpVectors(current.cameraTween.start, current.cameraTween.end, eased);
         current.controls.target.lerpVectors(current.cameraTween.fromTarget, current.cameraTween.toTarget, eased);
         if (elapsed === 1) current.cameraTween = null;

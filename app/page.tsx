@@ -7,6 +7,14 @@ import { ChessEngine, type Color, type Move, type PieceType, type PositionStatus
 
 type Mode = "ai" | "local";
 type CameraPreset = "white" | "black" | "top";
+const clockOptions = [
+  { seconds: 0, label: "No timer" },
+  { seconds: 60, label: "1 minute each" },
+  { seconds: 180, label: "3 minutes each" },
+  { seconds: 300, label: "5 minutes each" },
+  { seconds: 600, label: "10 minutes each" },
+  { seconds: 900, label: "15 minutes each" },
+] as const;
 
 const glyphs: Record<Color, Record<PieceType, string>> = {
   w: { k: "♔", q: "♕", r: "♖", b: "♗", n: "♘", p: "♙" },
@@ -31,6 +39,9 @@ export default function Home() {
   const [gameResult, setGameResult] = useState<PositionStatus | null>(null);
   const [drawOffer, setDrawOffer] = useState<Color | null>(null);
   const [autoCamera, setAutoCamera] = useState(true);
+  const [clockLimit, setClockLimit] = useState(0);
+  const [clocks, setClocks] = useState<Record<Color, number>>({ w: 0, b: 0 });
+  const clockTick = useRef(Date.now());
 
   const displayState = viewPly === engine.current.ply ? state : engine.current.snapshotAt(viewPly);
   const canPlay = viewPly === engine.current.ply && !state.status.gameOver && !thinking && (mode === "local" || state.turn === "w");
@@ -116,17 +127,57 @@ export default function Home() {
   }, [requestMove, state.board, state.turn]);
 
   useEffect(() => {
-    if (autoCamera && state.lastMove) setCamera(state.turn === "w" ? "white" : "black");
-  }, [autoCamera, state.lastMove, state.turn]);
+    if (!autoCamera || !state.lastMove) return;
+    const nextView: CameraPreset = state.turn === "w" ? "white" : "black";
+    if (camera === nextView) return;
+    // Let the piece land before the viewpoint begins its gentler handoff.
+    const handoff = window.setTimeout(() => setCamera(nextView), 170);
+    return () => window.clearTimeout(handoff);
+  }, [autoCamera, camera, state.lastMove, state.turn]);
+
+  useEffect(() => {
+    if (!clockLimit || state.status.gameOver) {
+      clockTick.current = Date.now();
+      return;
+    }
+    clockTick.current = Date.now();
+    const interval = window.setInterval(() => {
+      const now = Date.now();
+      const elapsed = Math.max(0, (now - clockTick.current) / 1000);
+      clockTick.current = now;
+      if (!elapsed) return;
+      setClocks((current) => ({ ...current, [state.turn]: Math.max(0, current[state.turn] - elapsed) }));
+    }, 200);
+    return () => window.clearInterval(interval);
+  }, [clockLimit, state.status.gameOver, state.turn]);
+
+  useEffect(() => {
+    if (!clockLimit || state.status.gameOver || clocks[state.turn] > 0) return;
+    if (engine.current.loseOnTime(state.turn)) {
+      syncFromEngine();
+      playTone("end");
+    }
+  }, [clockLimit, clocks, playTone, state.status.gameOver, state.turn, syncFromEngine]);
 
   useEffect(() => {
     if (mode !== "ai" || state.turn !== "b" || state.status.gameOver || viewPly !== engine.current.ply || thinking) return;
     setThinking(true);
+    const started = Date.now();
     const move = findBestMove(engine.current.state, difficulty, 2750);
+    const thinkingTime = (Date.now() - started) / 1000;
+    if (clockLimit && clocks.b - thinkingTime <= 0) {
+      setClocks((current) => ({ ...current, b: 0 }));
+      engine.current.loseOnTime("b");
+      syncFromEngine();
+      playTone("end");
+      setThinking(false);
+      return;
+    }
+    if (clockLimit) setClocks((current) => ({ ...current, b: Math.max(0, current.b - thinkingTime) }));
     const record = move ? engine.current.move(move) : null;
     if (record) syncFromEngine(record);
     setThinking(false);
-  }, [difficulty, mode, state, syncFromEngine, thinking, viewPly]);
+  }, [clockLimit, clocks.b, difficulty, mode, playTone, state, syncFromEngine, thinking, viewPly]);
 
   const restart = () => {
     engine.current.restart();
@@ -138,6 +189,14 @@ export default function Home() {
     setModalClosed(false);
     setGameResult(null);
     setDrawOffer(null);
+    clockTick.current = Date.now();
+    setClocks({ w: clockLimit, b: clockLimit });
+  };
+
+  const changeClockLimit = (seconds: number) => {
+    setClockLimit(seconds);
+    clockTick.current = Date.now();
+    setClocks({ w: seconds, b: seconds });
   };
 
   const undo = () => {
@@ -178,7 +237,7 @@ export default function Home() {
     blackPly: index * 2 + 2,
   }));
   const statusCopy = state.status.gameOver
-    ? state.status.reason === "checkmate" ? `${state.status.winner === "w" ? "Ivory" : "Ebony"} wins by checkmate` : state.status.reason === "agreement" ? "Draw agreed" : state.status.reason === "stalemate" ? "Draw by stalemate" : state.status.reason === "threefold" ? "Draw by threefold repetition" : "Draw by fifty-move rule"
+    ? state.status.reason === "checkmate" ? `${state.status.winner === "w" ? "Ivory" : "Ebony"} wins by checkmate` : state.status.reason === "timeout" ? `${state.status.winner === "w" ? "Ivory" : "Ebony"} wins on time` : state.status.reason === "agreement" ? "Draw agreed" : state.status.reason === "stalemate" ? "Draw by stalemate" : state.status.reason === "threefold" ? "Draw by threefold repetition" : "Draw by fifty-move rule"
     : thinking ? "Ebony is considering the position" : `${state.turn === "w" ? "Ivory" : "Ebony"} to move`;
   const playerName = (color: Color) => color === "w"
     ? mode === "ai" ? "You (Ivory)" : "Player One (Ivory)"
@@ -207,6 +266,10 @@ export default function Home() {
                 {(["white", "black", "top"] as CameraPreset[]).map((angle) => <button key={angle} className={camera === angle ? "active" : ""} onClick={() => { setCamera(angle); setAutoCamera(false); }}>{angle === "top" ? "Top" : `${angle[0].toUpperCase()}${angle.slice(1)}`}</button>)}
               </div>
               <label className="switch-row camera-follow"><span>Follow turns</span><button className={`switch ${autoCamera ? "on" : ""}`} onClick={() => setAutoCamera((value) => !value)} aria-label="Toggle automatic turn camera"><i /></button></label>
+              <label className="settings-label">Time per player</label>
+              <select value={clockLimit} onChange={(event) => changeClockLimit(Number(event.target.value))}>
+                {clockOptions.map(({ seconds, label }) => <option key={seconds} value={seconds}>{label}</option>)}
+              </select>
               <label className="settings-label">Computer strength</label>
               <select value={difficulty} onChange={(event) => setDifficulty(event.target.value as Difficulty)}>
                 {Object.entries(difficultyLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -228,6 +291,7 @@ export default function Home() {
           </div>
           <div className="player-card panel dark-player">
             <div className="player-name"><span className="piece-avatar ebony">♚</span><span><strong>{mode === "ai" ? "Noble Engine" : "Player Two"}</strong><small>{thinking ? "Thinking…" : "Ebony pieces"}</small></span>{state.turn === "b" && !state.status.gameOver && <i className="turn-dot" />}</div>
+            {clockLimit > 0 && <Clock color="b" seconds={clocks.b} active={state.turn === "b" && !state.status.gameOver} />}
             <Captured color="b" pieces={displayState.captured.b} />
           </div>
           <div className="scene-note"><span>⌘</span> Drag pieces or tap squares to move</div>
@@ -246,6 +310,7 @@ export default function Home() {
             <div className="rank-labels"><span>8</span><span>7</span><span>6</span><span>5</span><span>4</span><span>3</span><span>2</span><span>1</span></div>
             <div className="file-labels"><span>a</span><span>b</span><span>c</span><span>d</span><span>e</span><span>f</span><span>g</span><span>h</span></div>
           </div>
+          {clockLimit > 0 && <div className="mobile-clocks"><Clock color="b" seconds={clocks.b} active={state.turn === "b" && !state.status.gameOver} /><Clock color="w" seconds={clocks.w} active={state.turn === "w" && !state.status.gameOver} /></div>}
           <div className="mobile-capture"><Captured color="w" pieces={displayState.captured.w} /><Captured color="b" pieces={displayState.captured.b} /></div>
         </section>
 
@@ -263,6 +328,7 @@ export default function Home() {
           </div>
           <div className="player-card panel ivory-player">
             <div className="player-name"><span className="piece-avatar ivory">♔</span><span><strong>{mode === "ai" ? "You" : "Player One"}</strong><small>Ivory pieces</small></span>{state.turn === "w" && !state.status.gameOver && <i className="turn-dot" />}</div>
+            {clockLimit > 0 && <Clock color="w" seconds={clocks.w} active={state.turn === "w" && !state.status.gameOver} />}
             <Captured color="w" pieces={displayState.captured.w} />
           </div>
           <div className="help-card"><strong>Board controls</strong><span>Orbit · scroll to zoom · drag any piece to move</span></div>
@@ -270,11 +336,18 @@ export default function Home() {
       </section>
 
       {promotion && <div className="overlay"><section className="promotion-dialog" role="dialog" aria-modal="true" aria-label="Choose promotion piece"><p className="eyebrow">PROMOTION</p><h2>Choose your new piece</h2><p>Your pawn has reached the final rank.</p><div className="promotion-choices">{(["q", "r", "b", "n"] as PieceType[]).map((type) => <button key={type} onClick={() => { commitMove({ from: promotion.from, to: promotion.to, promotion: type as "q" | "r" | "b" | "n" }); setPromotion(null); }}><span>{glyphs[state.turn][type]}</span>{pieceNames[type]}</button>)}</div></section></div>}
-      {gameResult && !modalClosed && <div className="overlay"><section className="gameover-dialog" role="dialog" aria-modal="true" aria-label="Game result"><span className="victory-mark">{gameResult.reason === "checkmate" ? "♛" : "½"}</span><p className="eyebrow">GAME COMPLETE</p><h2>{gameResult.reason === "checkmate" ? `${winnerName} wins` : gameResult.reason === "agreement" ? "Draw agreed" : "A drawn game"}</h2>{gameResult.reason === "checkmate" ? <div className="result-summary"><p><strong>Winner</strong><span>{winnerName}</span></p><p><strong>Loser</strong><span>{loserName}</span></p><small>Checkmate — the opposing king has no legal escape.</small></div> : <p>{gameResult.reason === "agreement" ? "Both sides agreed to end this game in a draw." : gameResult.reason === "stalemate" ? "Stalemate — no legal moves remain." : gameResult.reason === "threefold" ? "Draw by threefold repetition." : "Draw by the fifty-move rule."}</p>}<div className="dialog-actions"><button className="primary-button" onClick={restart}>Play again</button><button className="quiet-button" onClick={() => setModalClosed(true)}>Review board</button></div></section></div>}
+      {gameResult && !modalClosed && <div className="overlay"><section className="gameover-dialog" role="dialog" aria-modal="true" aria-label="Game result"><span className="victory-mark">{gameResult.reason === "checkmate" || gameResult.reason === "timeout" ? "♛" : "½"}</span><p className="eyebrow">GAME COMPLETE</p><h2>{gameResult.reason === "checkmate" ? `${winnerName} wins` : gameResult.reason === "timeout" ? `${winnerName} wins on time` : gameResult.reason === "agreement" ? "Draw agreed" : "A drawn game"}</h2>{gameResult.reason === "checkmate" || gameResult.reason === "timeout" ? <div className="result-summary"><p><strong>Winner</strong><span>{winnerName}</span></p><p><strong>Loser</strong><span>{loserName}</span></p><small>{gameResult.reason === "timeout" ? "Time out — the opponent's clock reached zero." : "Checkmate — the opposing king has no legal escape."}</small></div> : <p>{gameResult.reason === "agreement" ? "Both sides agreed to end this game in a draw." : gameResult.reason === "stalemate" ? "Stalemate — no legal moves remain." : gameResult.reason === "threefold" ? "Draw by threefold repetition." : "Draw by the fifty-move rule."}</p>}<div className="dialog-actions"><button className="primary-button" onClick={restart}>Play again</button><button className="quiet-button" onClick={() => setModalClosed(true)}>Review board</button></div></section></div>}
     </main>
   );
 }
 
 function Captured({ color, pieces }: { color: Color; pieces: PieceType[] }) {
   return <div className="captured"><span>Captured {color === "w" ? "Ivory" : "Ebony"}</span><div>{pieces.length ? pieces.map((piece, index) => <i key={`${piece}-${index}`}>{glyphs[color][piece]}</i>) : <em>—</em>}</div></div>;
+}
+
+function Clock({ color, seconds, active }: { color: Color; seconds: number; active: boolean }) {
+  const remaining = Math.max(0, Math.ceil(seconds));
+  const minutes = Math.floor(remaining / 60);
+  const secs = String(remaining % 60).padStart(2, "0");
+  return <div className={`player-clock ${active ? "active" : ""} ${remaining <= 30 ? "low" : ""}`}><span>{color === "w" ? "Ivory clock" : "Ebony clock"}</span><strong>{minutes}:{secs}</strong></div>;
 }
