@@ -29,9 +29,12 @@ export default function Home() {
   const [promotion, setPromotion] = useState<{ from: number; to: number } | null>(null);
   const [modalClosed, setModalClosed] = useState(false);
   const [gameResult, setGameResult] = useState<PositionStatus | null>(null);
+  const [drawOffer, setDrawOffer] = useState<Color | null>(null);
+  const [autoCamera, setAutoCamera] = useState(true);
 
   const displayState = viewPly === engine.current.ply ? state : engine.current.snapshotAt(viewPly);
   const canPlay = viewPly === engine.current.ply && !state.status.gameOver && !thinking && (mode === "local" || state.turn === "w");
+  const canOfferDraw = viewPly === engine.current.ply && !state.status.gameOver && !thinking;
   const legalTargets = useMemo(() => selected === null ? [] : engine.current.movesFrom(selected).map((move) => move.to), [selected, state]);
 
   const playTone = useCallback((kind: "move" | "capture" | "check" | "end") => {
@@ -68,6 +71,7 @@ export default function Home() {
     setModalClosed(false);
     setGameResult(next.status.gameOver ? next.status : null);
     if (record) {
+      setDrawOffer(null);
       playTone(record.capture ? "capture" : record.check ? "check" : "move");
       if (record.gameOver) window.setTimeout(() => playTone("end"), 170);
     }
@@ -112,6 +116,10 @@ export default function Home() {
   }, [requestMove, state.board, state.turn]);
 
   useEffect(() => {
+    if (autoCamera && state.lastMove) setCamera(state.turn === "w" ? "white" : "black");
+  }, [autoCamera, state.lastMove, state.turn]);
+
+  useEffect(() => {
     if (mode !== "ai" || state.turn !== "b" || state.status.gameOver || viewPly !== engine.current.ply || thinking) return;
     setThinking(true);
     const move = findBestMove(engine.current.state, difficulty, 2750);
@@ -129,6 +137,7 @@ export default function Home() {
     setThinking(false);
     setModalClosed(false);
     setGameResult(null);
+    setDrawOffer(null);
   };
 
   const undo = () => {
@@ -141,6 +150,23 @@ export default function Home() {
     setThinking(false);
     setModalClosed(false);
     setGameResult(null);
+    setDrawOffer(null);
+  };
+
+  const finishAgreedDraw = useCallback(() => {
+    if (!engine.current.agreeDraw()) return;
+    setDrawOffer(null);
+    syncFromEngine();
+    playTone("end");
+  }, [playTone, syncFromEngine]);
+
+  const offerDraw = () => {
+    if (!canOfferDraw) return;
+    if (mode === "ai" || (drawOffer && drawOffer !== state.turn)) {
+      finishAgreedDraw();
+      return;
+    }
+    setDrawOffer(state.turn);
   };
 
   const history = engine.current.history;
@@ -152,13 +178,14 @@ export default function Home() {
     blackPly: index * 2 + 2,
   }));
   const statusCopy = state.status.gameOver
-    ? state.status.reason === "checkmate" ? `${state.status.winner === "w" ? "Ivory" : "Ebony"} wins by checkmate` : state.status.reason === "stalemate" ? "Draw by stalemate" : state.status.reason === "threefold" ? "Draw by threefold repetition" : "Draw by fifty-move rule"
+    ? state.status.reason === "checkmate" ? `${state.status.winner === "w" ? "Ivory" : "Ebony"} wins by checkmate` : state.status.reason === "agreement" ? "Draw agreed" : state.status.reason === "stalemate" ? "Draw by stalemate" : state.status.reason === "threefold" ? "Draw by threefold repetition" : "Draw by fifty-move rule"
     : thinking ? "Ebony is considering the position" : `${state.turn === "w" ? "Ivory" : "Ebony"} to move`;
   const playerName = (color: Color) => color === "w"
     ? mode === "ai" ? "You (Ivory)" : "Player One (Ivory)"
     : mode === "ai" ? "Noble Engine (Ebony)" : "Player Two (Ebony)";
   const winnerName = gameResult?.winner ? playerName(gameResult.winner) : null;
   const loserName = gameResult?.winner ? playerName(gameResult.winner === "w" ? "b" : "w") : null;
+  const acceptingDraw = mode === "local" && drawOffer !== null && drawOffer !== state.turn;
 
   return (
     <main className="app-shell">
@@ -169,6 +196,7 @@ export default function Home() {
         <div className="top-actions">
           <button className="quiet-button" onClick={undo} disabled={history.length === 0} aria-label="Undo move">↶ <span>Undo</span></button>
           <button className="quiet-button" onClick={restart} aria-label="Restart game">↻ <span>Restart</span></button>
+          <button className="quiet-button" onClick={offerDraw} disabled={!canOfferDraw} aria-label={acceptingDraw ? "Accept draw" : "Offer draw"}>½ <span>{acceptingDraw ? "Accept draw" : "Offer draw"}</span></button>
           <div className="settings-wrap">
             <button className="icon-button" onClick={() => setSettingsOpen((value) => !value)} aria-label="Open settings" aria-expanded={settingsOpen}>⚙</button>
             {settingsOpen && <section className="settings-panel">
@@ -176,8 +204,9 @@ export default function Home() {
               <label className="switch-row"><span>Sound</span><button className={`switch ${sound ? "on" : ""}`} onClick={() => setSound((value) => !value)} aria-label="Toggle sound"><i /></button></label>
               <label className="settings-label">Camera</label>
               <div className="segmented compact">
-                {(["white", "black", "top"] as CameraPreset[]).map((angle) => <button key={angle} className={camera === angle ? "active" : ""} onClick={() => setCamera(angle)}>{angle === "top" ? "Top" : `${angle[0].toUpperCase()}${angle.slice(1)}`}</button>)}
+                {(["white", "black", "top"] as CameraPreset[]).map((angle) => <button key={angle} className={camera === angle ? "active" : ""} onClick={() => { setCamera(angle); setAutoCamera(false); }}>{angle === "top" ? "Top" : `${angle[0].toUpperCase()}${angle.slice(1)}`}</button>)}
               </div>
+              <label className="switch-row camera-follow"><span>Follow turns</span><button className={`switch ${autoCamera ? "on" : ""}`} onClick={() => setAutoCamera((value) => !value)} aria-label="Toggle automatic turn camera"><i /></button></label>
               <label className="settings-label">Computer strength</label>
               <select value={difficulty} onChange={(event) => setDifficulty(event.target.value as Difficulty)}>
                 {Object.entries(difficultyLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -211,8 +240,9 @@ export default function Home() {
             {viewPly !== engine.current.ply && <button className="return-live" onClick={() => setViewPly(engine.current.ply)}>Return to live</button>}
             {gameResult && modalClosed && <button className="return-live" onClick={() => setModalClosed(false)}>Show result</button>}
           </div>
+          {drawOffer && !gameResult && mode === "local" && <div className="draw-offer"><span>{playerName(drawOffer)} offered a draw.</span>{acceptingDraw ? <><button onClick={finishAgreedDraw}>Accept draw</button><button className="draw-decline" onClick={() => setDrawOffer(null)}>Decline</button></> : <small>Waiting for the other player.</small>}</div>}
           <div className="board-frame">
-            <ChessScene state={displayState} selected={viewPly === engine.current.ply ? selected : null} legalTargets={viewPly === engine.current.ply ? legalTargets : []} cameraPreset={camera} animate={viewPly === engine.current.ply} onSquareClick={onSquareClick} onDragMove={onDragMove} />
+            <ChessScene state={displayState} selected={viewPly === engine.current.ply ? selected : null} legalTargets={viewPly === engine.current.ply ? legalTargets : []} cameraPreset={camera} animate={viewPly === engine.current.ply} onSquareClick={onSquareClick} onDragMove={onDragMove} onCameraInteraction={() => setAutoCamera(false)} />
             <div className="rank-labels"><span>8</span><span>7</span><span>6</span><span>5</span><span>4</span><span>3</span><span>2</span><span>1</span></div>
             <div className="file-labels"><span>a</span><span>b</span><span>c</span><span>d</span><span>e</span><span>f</span><span>g</span><span>h</span></div>
           </div>
@@ -240,7 +270,7 @@ export default function Home() {
       </section>
 
       {promotion && <div className="overlay"><section className="promotion-dialog" role="dialog" aria-modal="true" aria-label="Choose promotion piece"><p className="eyebrow">PROMOTION</p><h2>Choose your new piece</h2><p>Your pawn has reached the final rank.</p><div className="promotion-choices">{(["q", "r", "b", "n"] as PieceType[]).map((type) => <button key={type} onClick={() => { commitMove({ from: promotion.from, to: promotion.to, promotion: type as "q" | "r" | "b" | "n" }); setPromotion(null); }}><span>{glyphs[state.turn][type]}</span>{pieceNames[type]}</button>)}</div></section></div>}
-      {gameResult && !modalClosed && <div className="overlay"><section className="gameover-dialog" role="dialog" aria-modal="true" aria-label="Game result"><span className="victory-mark">{gameResult.reason === "checkmate" ? "♛" : "½"}</span><p className="eyebrow">GAME COMPLETE</p><h2>{gameResult.reason === "checkmate" ? `${winnerName} wins` : "A drawn game"}</h2>{gameResult.reason === "checkmate" ? <div className="result-summary"><p><strong>Winner</strong><span>{winnerName}</span></p><p><strong>Loser</strong><span>{loserName}</span></p><small>Checkmate — the opposing king has no legal escape.</small></div> : <p>{gameResult.reason === "stalemate" ? "Stalemate — no legal moves remain." : gameResult.reason === "threefold" ? "Draw by threefold repetition." : "Draw by the fifty-move rule."}</p>}<div className="dialog-actions"><button className="primary-button" onClick={restart}>Play again</button><button className="quiet-button" onClick={() => setModalClosed(true)}>Review board</button></div></section></div>}
+      {gameResult && !modalClosed && <div className="overlay"><section className="gameover-dialog" role="dialog" aria-modal="true" aria-label="Game result"><span className="victory-mark">{gameResult.reason === "checkmate" ? "♛" : "½"}</span><p className="eyebrow">GAME COMPLETE</p><h2>{gameResult.reason === "checkmate" ? `${winnerName} wins` : gameResult.reason === "agreement" ? "Draw agreed" : "A drawn game"}</h2>{gameResult.reason === "checkmate" ? <div className="result-summary"><p><strong>Winner</strong><span>{winnerName}</span></p><p><strong>Loser</strong><span>{loserName}</span></p><small>Checkmate — the opposing king has no legal escape.</small></div> : <p>{gameResult.reason === "agreement" ? "Both sides agreed to end this game in a draw." : gameResult.reason === "stalemate" ? "Stalemate — no legal moves remain." : gameResult.reason === "threefold" ? "Draw by threefold repetition." : "Draw by the fifty-move rule."}</p>}<div className="dialog-actions"><button className="primary-button" onClick={restart}>Play again</button><button className="quiet-button" onClick={() => setModalClosed(true)}>Review board</button></div></section></div>}
     </main>
   );
 }

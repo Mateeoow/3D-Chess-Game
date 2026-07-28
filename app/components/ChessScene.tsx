@@ -15,6 +15,7 @@ interface ChessSceneProps {
   animate: boolean;
   onSquareClick: (square: number) => void;
   onDragMove: (from: number, to: number) => void;
+  onCameraInteraction: () => void;
 }
 
 const pieceHeight: Record<PieceType, number> = { p: 0.98, n: 1.25, b: 1.35, r: 1.16, q: 1.5, k: 1.65 };
@@ -114,9 +115,9 @@ function createPiece(piece: Piece, ivory: THREE.Material, ebony: THREE.Material)
   return group;
 }
 
-export function ChessScene({ state, selected, legalTargets, cameraPreset, animate, onSquareClick, onDragMove }: ChessSceneProps) {
+export function ChessScene({ state, selected, legalTargets, cameraPreset, animate, onSquareClick, onDragMove, onCameraInteraction }: ChessSceneProps) {
   const host = useRef<HTMLDivElement>(null);
-  const callbacks = useRef({ onSquareClick, onDragMove });
+  const callbacks = useRef({ onSquareClick, onDragMove, onCameraInteraction });
   const world = useRef<{
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
@@ -132,7 +133,7 @@ export function ChessScene({ state, selected, legalTargets, cameraPreset, animat
     cameraTween: { start: THREE.Vector3; end: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3; started: number } | null;
   } | null>(null);
 
-  useEffect(() => { callbacks.current = { onSquareClick, onDragMove }; }, [onSquareClick, onDragMove]);
+  useEffect(() => { callbacks.current = { onSquareClick, onDragMove, onCameraInteraction }; }, [onSquareClick, onDragMove, onCameraInteraction]);
 
   useEffect(() => {
     if (!host.current) return;
@@ -236,6 +237,10 @@ export function ChessScene({ state, selected, legalTargets, cameraPreset, animat
       return hit ? (hit.object.userData.square as number) : null;
     };
     const down = (event: PointerEvent) => {
+      if (event.button === 2 || event.altKey) {
+        callbacks.current.onCameraInteraction();
+        return;
+      }
       const square = pickSquare(event);
       if (square === null) return;
       pressed = { square, x: event.clientX, y: event.clientY };
@@ -254,6 +259,8 @@ export function ChessScene({ state, selected, legalTargets, cameraPreset, animat
     renderer.domElement.addEventListener("pointerdown", down);
     renderer.domElement.addEventListener("pointerup", up);
     renderer.domElement.addEventListener("pointercancel", () => { pressed = null; controls.enabled = true; });
+    const wheel = () => callbacks.current.onCameraInteraction();
+    renderer.domElement.addEventListener("wheel", wheel, { passive: true });
 
     const resize = () => {
       if (!host.current) return;
@@ -286,6 +293,7 @@ export function ChessScene({ state, selected, legalTargets, cameraPreset, animat
       observer.disconnect();
       renderer.domElement.removeEventListener("pointerdown", down);
       renderer.domElement.removeEventListener("pointerup", up);
+      renderer.domElement.removeEventListener("wheel", wheel);
       controls.dispose();
       renderer.dispose();
       renderer.domElement.remove();

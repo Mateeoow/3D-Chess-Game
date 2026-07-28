@@ -21,7 +21,7 @@ export interface PositionStatus {
   check: boolean;
   gameOver: boolean;
   winner?: Color;
-  reason?: "checkmate" | "stalemate" | "threefold" | "fifty-move";
+  reason?: "checkmate" | "stalemate" | "threefold" | "fifty-move" | "agreement";
 }
 
 export interface EngineState {

@@ -367,6 +367,14 @@ export class ChessEngine {
     return true;
   }
 
+  /** Ends the current game as an agreed draw without altering the board or move history. */
+  agreeDraw(): boolean {
+    const current = this.timeline[this.timeline.length - 1].state;
+    if (current.status.gameOver) return false;
+    current.status = { check: isInCheck(current, current.turn), gameOver: true, reason: "agreement" };
+    return true;
+  }
+
   restart() {
     const fresh = createInitialState();
     fresh.repetitions[positionKey(fresh)] = 1;
