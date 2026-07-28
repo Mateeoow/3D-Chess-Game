@@ -123,7 +123,8 @@ export function ChessScene({ state, selected, legalTargets, cameraPreset, animat
     renderer: THREE.WebGLRenderer;
     controls: OrbitControls;
     squares: THREE.Object3D[];
-    pieces: Map<number, THREE.Group>;
+    pieceLayer: THREE.Group;
+    pieceRevision: number;
     highlights: THREE.Group;
     ivory: THREE.Material;
     ebony: THREE.Material;
@@ -220,7 +221,9 @@ export function ChessScene({ state, selected, legalTargets, cameraPreset, animat
     const ebony = new THREE.MeshPhysicalMaterial({ color: "#151217", roughness: 0.31, metalness: 0.16, clearcoat: 0.33, clearcoatRoughness: 0.25 });
     const highlights = new THREE.Group();
     scene.add(highlights);
-    world.current = { scene, camera, renderer, controls, squares, pieces: new Map(), highlights, ivory, ebony, previous: null, cameraTween: null };
+    const pieceLayer = new THREE.Group();
+    scene.add(pieceLayer);
+    world.current = { scene, camera, renderer, controls, squares, pieceLayer, pieceRevision: 0, highlights, ivory, ebony, previous: null, cameraTween: null };
 
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
@@ -330,80 +333,69 @@ export function ChessScene({ state, selected, legalTargets, cameraPreset, animat
   useEffect(() => {
     const current = world.current;
     if (!current) return;
-    const clearPieces = () => {
-      current.pieces.forEach((group) => current.scene.remove(group));
-      current.pieces.clear();
-    };
     const spawn = (square: number, piece: Piece) => {
       const group = createPiece(piece, current.ivory, current.ebony);
       group.position.copy(squarePosition(square));
-      current.scene.add(group);
-      current.pieces.set(square, group);
+      current.pieceLayer.add(group);
       return group;
     };
+
+    // A dedicated layer is reset on every position change. This prevents a cancelled
+    // animation from leaving an orphaned mesh on the board after the next move.
+    const revision = ++current.pieceRevision;
+    current.pieceLayer.clear();
     const previous = current.previous;
     const last = state.lastMove;
-    const source = last ? current.pieces.get(last.from) : undefined;
-    const canAnimate = Boolean(animate && previous && last && source && previous.board[last.from]);
-    if (!canAnimate) {
-      clearPieces();
-      state.board.forEach((piece, square) => { if (piece) spawn(square, piece); });
-    } else if (last && source) {
-      const movingBefore = previous!.board[last.from]!;
-      const movingAfter = state.board[last.to]!;
-      const target = current.pieces.get(last.to);
-      const captureSquare = !target && movingBefore.type === "p" && file(last.from) !== file(last.to)
-        ? last.to + (movingBefore.color === "w" ? -8 : 8)
-        : last.to;
-      const captured = current.pieces.get(captureSquare);
-      if (captured && captured !== source) {
-        const startScale = captured.scale.clone();
-        const start = performance.now();
-        const shrink = () => {
-          const t = Math.min((performance.now() - start) / 220, 1);
-          captured.scale.copy(startScale).multiplyScalar(1 - t);
-          captured.rotation.y += 0.18;
-          if (t < 1) requestAnimationFrame(shrink);
-          else { current.scene.remove(captured); current.pieces.delete(captureSquare); }
-        };
-        shrink();
+    const movingBefore = last && previous ? previous.board[last.from] : null;
+    const movingAfter = last ? state.board[last.to] : null;
+    const canAnimate = Boolean(animate && last && movingBefore && movingAfter);
+    const excluded = new Set<number>();
+    let rookMove: { from: number; to: number; piece: Piece } | null = null;
+
+    if (canAnimate && last && movingBefore) {
+      excluded.add(last.to);
+      if (movingBefore.type === "k" && Math.abs(file(last.to) - file(last.from)) === 2) {
+        const homeRank = rank(last.from);
+        const rookFrom = homeRank === 0 ? (file(last.to) === 6 ? 7 : 0) : (file(last.to) === 6 ? 63 : 56);
+        const rookTo = homeRank === 0 ? (file(last.to) === 6 ? 5 : 3) : (file(last.to) === 6 ? 61 : 59);
+        const rook = previous?.board[rookFrom];
+        if (rook) {
+          excluded.add(rookTo);
+          rookMove = { from: rookFrom, to: rookTo, piece: rook };
+        }
       }
-      current.pieces.delete(last.from);
-      current.pieces.set(last.to, source);
-      const from = source.position.clone();
-      const to = squarePosition(last.to);
-      const start = performance.now();
-      const movePiece = () => {
-        const t = Math.min((performance.now() - start) / 340, 1);
-        const eased = 1 - Math.pow(1 - t, 3);
-        source.position.lerpVectors(from, to, eased);
-        source.position.y += Math.sin(t * Math.PI) * 0.18;
-        if (t < 1) requestAnimationFrame(movePiece);
-        else if (movingBefore.type === "p" && movingAfter.type !== "p") {
-          current.scene.remove(source);
-          current.pieces.delete(last.to);
+    }
+
+    state.board.forEach((piece, square) => {
+      if (piece && !excluded.has(square)) spawn(square, piece);
+    });
+
+    const isCurrentRevision = () => world.current === current && current.pieceRevision === revision;
+    const animatePiece = (piece: Piece, fromSquare: number, toSquare: number, duration: number, onComplete?: () => void) => {
+      const group = spawn(fromSquare, piece);
+      const from = squarePosition(fromSquare);
+      const to = squarePosition(toSquare);
+      const started = performance.now();
+      const tick = () => {
+        if (!isCurrentRevision()) return;
+        const progress = Math.min((performance.now() - started) / duration, 1);
+        const eased = 1 - Math.pow(1 - progress, 3);
+        group.position.lerpVectors(from, to, eased);
+        group.position.y += Math.sin(progress * Math.PI) * 0.18;
+        if (progress < 1) requestAnimationFrame(tick);
+        else onComplete?.();
+      };
+      tick();
+    };
+
+    if (canAnimate && last && movingBefore && movingAfter) {
+      animatePiece(movingBefore, last.from, last.to, 340, () => {
+        if (movingBefore.type !== movingAfter.type && isCurrentRevision()) {
+          current.pieceLayer.children.find((child) => child.position.distanceToSquared(squarePosition(last.to)) < 0.0001)?.removeFromParent();
           spawn(last.to, movingAfter);
         }
-      };
-      movePiece();
-      if (movingBefore.type === "k" && Math.abs(file(last.to) - file(last.from)) === 2) {
-        const rookFrom = rank(last.from) === 0 ? (file(last.to) === 6 ? 7 : 0) : (file(last.to) === 6 ? 63 : 56);
-        const rookTo = rank(last.from) === 0 ? (file(last.to) === 6 ? 5 : 3) : (file(last.to) === 6 ? 61 : 59);
-        const rook = current.pieces.get(rookFrom);
-        if (rook) {
-          current.pieces.delete(rookFrom);
-          current.pieces.set(rookTo, rook);
-          const rStart = rook.position.clone();
-          const rEnd = squarePosition(rookTo);
-          const started = performance.now();
-          const slideRook = () => {
-            const t = Math.min((performance.now() - started) / 300, 1);
-            rook.position.lerpVectors(rStart, rEnd, 1 - Math.pow(1 - t, 3));
-            if (t < 1) requestAnimationFrame(slideRook);
-          };
-          slideRook();
-        }
-      }
+      });
+      if (rookMove) animatePiece(rookMove.piece, rookMove.from, rookMove.to, 300);
     }
     current.previous = state;
   }, [state, animate]);

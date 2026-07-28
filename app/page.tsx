@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChessScene } from "./components/ChessScene";
 import { difficultyLabels, findBestMove, type Difficulty } from "./lib/chess/ChessAI";
-import { ChessEngine, type Color, type Move, type PieceType } from "./lib/chess/ChessEngine";
+import { ChessEngine, type Color, type Move, type PieceType, type PositionStatus } from "./lib/chess/ChessEngine";
 
 type Mode = "ai" | "local";
 type CameraPreset = "white" | "black" | "top";
@@ -28,6 +28,7 @@ export default function Home() {
   const [thinking, setThinking] = useState(false);
   const [promotion, setPromotion] = useState<{ from: number; to: number } | null>(null);
   const [modalClosed, setModalClosed] = useState(false);
+  const [gameResult, setGameResult] = useState<PositionStatus | null>(null);
 
   const displayState = viewPly === engine.current.ply ? state : engine.current.snapshotAt(viewPly);
   const canPlay = viewPly === engine.current.ply && !state.status.gameOver && !thinking && (mode === "local" || state.turn === "w");
@@ -65,6 +66,7 @@ export default function Home() {
     setViewPly(engine.current.ply);
     setSelected(null);
     setModalClosed(false);
+    setGameResult(next.status.gameOver ? next.status : null);
     if (record) {
       playTone(record.capture ? "capture" : record.check ? "check" : "move");
       if (record.gameOver) window.setTimeout(() => playTone("end"), 170);
@@ -129,6 +131,7 @@ export default function Home() {
     setPromotion(null);
     setThinking(false);
     setModalClosed(false);
+    setGameResult(null);
   };
 
   const undo = () => {
@@ -140,6 +143,7 @@ export default function Home() {
     setSelected(null);
     setThinking(false);
     setModalClosed(false);
+    setGameResult(null);
   };
 
   const history = engine.current.history;
@@ -153,6 +157,11 @@ export default function Home() {
   const statusCopy = state.status.gameOver
     ? state.status.reason === "checkmate" ? `${state.status.winner === "w" ? "Ivory" : "Ebony"} wins by checkmate` : state.status.reason === "stalemate" ? "Draw by stalemate" : state.status.reason === "threefold" ? "Draw by threefold repetition" : "Draw by fifty-move rule"
     : thinking ? "Ebony is considering the position" : `${state.turn === "w" ? "Ivory" : "Ebony"} to move`;
+  const playerName = (color: Color) => color === "w"
+    ? mode === "ai" ? "You (Ivory)" : "Player One (Ivory)"
+    : mode === "ai" ? "Noble Engine (Ebony)" : "Player Two (Ebony)";
+  const winnerName = gameResult?.winner ? playerName(gameResult.winner) : null;
+  const loserName = gameResult?.winner ? playerName(gameResult.winner === "w" ? "b" : "w") : null;
 
   return (
     <main className="app-shell">
@@ -203,6 +212,7 @@ export default function Home() {
             <span className={`status-orb ${state.status.check ? "danger" : thinking ? "thinking" : ""}`} />
             <div><strong>{statusCopy}</strong><small>{viewPly === engine.current.ply ? state.status.check && !state.status.gameOver ? "King is in check" : "Live board" : `Reviewing move ${viewPly}`}</small></div>
             {viewPly !== engine.current.ply && <button className="return-live" onClick={() => setViewPly(engine.current.ply)}>Return to live</button>}
+            {gameResult && modalClosed && <button className="return-live" onClick={() => setModalClosed(false)}>Show result</button>}
           </div>
           <div className="board-frame">
             <ChessScene state={displayState} selected={viewPly === engine.current.ply ? selected : null} legalTargets={viewPly === engine.current.ply ? legalTargets : []} cameraPreset={camera} animate={viewPly === engine.current.ply} onSquareClick={onSquareClick} onDragMove={onDragMove} />
@@ -233,7 +243,7 @@ export default function Home() {
       </section>
 
       {promotion && <div className="overlay"><section className="promotion-dialog" role="dialog" aria-modal="true" aria-label="Choose promotion piece"><p className="eyebrow">PROMOTION</p><h2>Choose your new piece</h2><p>Your pawn has reached the final rank.</p><div className="promotion-choices">{(["q", "r", "b", "n"] as PieceType[]).map((type) => <button key={type} onClick={() => { commitMove({ from: promotion.from, to: promotion.to, promotion: type as "q" | "r" | "b" | "n" }); setPromotion(null); }}><span>{glyphs[state.turn][type]}</span>{pieceNames[type]}</button>)}</div></section></div>}
-      {state.status.gameOver && viewPly === engine.current.ply && !modalClosed && <div className="overlay"><section className="gameover-dialog" role="dialog" aria-modal="true"><span className="victory-mark">{state.status.reason === "checkmate" ? "♛" : "½"}</span><p className="eyebrow">GAME COMPLETE</p><h2>{state.status.reason === "checkmate" ? "Checkmate" : "A drawn game"}</h2><p>{statusCopy}</p><div className="dialog-actions"><button className="primary-button" onClick={restart}>Play again</button><button className="quiet-button" onClick={() => setModalClosed(true)}>Review board</button></div></section></div>}
+      {gameResult && !modalClosed && <div className="overlay"><section className="gameover-dialog" role="dialog" aria-modal="true" aria-label="Game result"><span className="victory-mark">{gameResult.reason === "checkmate" ? "♛" : "½"}</span><p className="eyebrow">GAME COMPLETE</p><h2>{gameResult.reason === "checkmate" ? `${winnerName} wins` : "A drawn game"}</h2>{gameResult.reason === "checkmate" ? <div className="result-summary"><p><strong>Winner</strong><span>{winnerName}</span></p><p><strong>Loser</strong><span>{loserName}</span></p><small>Checkmate — the opposing king has no legal escape.</small></div> : <p>{gameResult.reason === "stalemate" ? "Stalemate — no legal moves remain." : gameResult.reason === "threefold" ? "Draw by threefold repetition." : "Draw by the fifty-move rule."}</p>}<div className="dialog-actions"><button className="primary-button" onClick={restart}>Play again</button><button className="quiet-button" onClick={() => setModalClosed(true)}>Review board</button></div></section></div>}
     </main>
   );
 }
